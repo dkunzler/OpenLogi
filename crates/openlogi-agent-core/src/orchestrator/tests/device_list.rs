@@ -14,6 +14,7 @@ fn raw_light_dev(key: &str) -> AgentDevice {
             identity: "serial:glow-1".to_string(),
         }),
         slot: DIRECT_DEVICE_INDEX,
+        wpid: None,
         serial: Some("glow-1".to_string()),
         unit_id: [0; 4],
         capabilities: None,

@@ -31,7 +31,7 @@ use crate::host_lock::ReceiverRegisterPhase;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
 use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
-use crate::inventory::mappings::{map_kind, resolve_device_kind};
+use crate::inventory::mappings::{map_kind, receiver_device_kind};
 
 /// Probe a Bolt receiver under its register phase, which is dropped once the
 /// register reads are done: the slot walks that follow address each device
@@ -301,9 +301,9 @@ async fn walk_bolt_slot(
             .clone()
             .or_else(|| identity.codename.clone()),
         wpid,
-        // Prefer the device's own `0x0005` type; the register kind is the
-        // offline fallback.
-        kind: resolve_device_kind(probe.kind, register_kind),
+        // A product the identity registry knows by its wpid first, then the
+        // device's own `0x0005` type; the register kind is the offline fallback.
+        kind: receiver_device_kind(wpid, probe.kind, register_kind),
         online,
         battery: probe.battery,
         model_info: probe.model_info,

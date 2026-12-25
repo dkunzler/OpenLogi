@@ -20,8 +20,8 @@
 use std::fmt;
 
 pub use openlogi_device_registry::LOGITECH_VENDOR_ID;
-use openlogi_device_registry::dialpad::find_dialpad;
 pub use openlogi_device_registry::dialpad::{DialpadDescriptor, DialpadKey, DialpadKeyPosition};
+use openlogi_device_registry::dialpad::{find_dialpad, find_dialpad_by_wpid};
 pub use openlogi_device_registry::keypad::KeypadDescriptor;
 use openlogi_device_registry::keypad::find_keypad;
 pub use openlogi_device_registry::receiver::{
@@ -187,20 +187,23 @@ impl DeviceRoute {
 
     /// The known dialpad this route reaches, or `None` for any other device.
     ///
-    /// The dialpads the registry lists connect over Bluetooth, so only a
-    /// direct route carries their identity. Everything that needs "is this
-    /// that dialpad" — which roller is the dial, where its keys sit — asks
+    /// A direct (Bluetooth) route carries the dialpad's identity itself. A
+    /// receiver route carries none, so there the paired device's wireless
+    /// PID (`wpid`, [`crate::device::PairedDevice::wpid`]) names it: a
+    /// Bolt-paired MX Creative Dialpad reports its Bluetooth PID there.
+    /// Everything that needs "is this that dialpad" — which roller is the
+    /// dial, where its keys sit, which kind the inventory reports — asks
     /// here rather than matching a route against the registry itself.
     #[must_use]
-    pub fn dialpad(&self) -> Option<&'static DialpadDescriptor> {
-        let Self::Direct {
-            vendor_id,
-            product_id,
-        } = self
-        else {
-            return None;
-        };
-        find_dialpad(*vendor_id, *product_id)
+    pub fn dialpad(&self, wpid: Option<u16>) -> Option<&'static DialpadDescriptor> {
+        match self {
+            Self::Direct {
+                vendor_id,
+                product_id,
+            } => find_dialpad(*vendor_id, *product_id),
+            Self::Bolt { .. } | Self::Unifying { .. } => wpid.and_then(find_dialpad_by_wpid),
+            Self::RawHid { .. } => None,
+        }
     }
 
     /// Build the route that reaches a paired device from a receiver inventory.
@@ -311,6 +314,34 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// The MX Creative Dialpad is named by its Bluetooth PID on a direct
+    /// route and by the same PID as the wpid behind a Bolt receiver, which
+    /// is how it reports itself there.
+    #[test]
+    fn a_dialpad_is_known_directly_and_behind_a_receiver() {
+        let direct = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xbc00,
+        };
+        assert!(direct.dialpad(None).is_some());
+        let bolt = DeviceRoute::Bolt {
+            receiver_uid: "A1B2".into(),
+            slot: 1,
+        };
+        assert_eq!(bolt.dialpad(Some(0xbc00)), direct.dialpad(None));
+        assert_eq!(bolt.dialpad(Some(0xb042)), None, "an MX Master 4");
+        assert_eq!(bolt.dialpad(None), None, "no wpid names nothing");
+        let raw = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xc354,
+        };
+        assert_eq!(
+            raw.dialpad(Some(0xbc00)),
+            None,
+            "a direct route's PID decides"
+        );
     }
 
     #[test]

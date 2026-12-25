@@ -12,7 +12,7 @@ fn mx_dialpad() -> &'static DialpadDescriptor {
         vendor_id: 0x046d,
         product_id: 0xbc00,
     }
-    .dialpad()
+    .dialpad(None)
     .expect("the MX Creative Dialpad is registered")
 }
 

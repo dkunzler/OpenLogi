@@ -1901,5 +1901,39 @@ fn a_dialpad_diverts_only_the_rotary_controls_it_binds() {
         spec.rotary,
         std::collections::BTreeSet::from([Rotary::Dial])
     );
+    assert_eq!(spec.dialpad, Some(dialpad));
     assert!(spec.wanted.is_empty());
+}
+
+/// Behind a Bolt receiver the route names only a slot; the wpid the dialpad
+/// reports there names it, so its session still learns which roller is the
+/// dial. Another Bolt keyboard is no dialpad.
+#[test]
+fn a_bolt_paired_dialpad_publishes_its_identity() {
+    use openlogi_core::binding::Rotary;
+    let dialpad = &openlogi_device_registry::dialpad::DIALPADS[0];
+    let mut config = Config::default();
+    config.set_binding(
+        "dialpad",
+        ButtonId::DialRight,
+        Binding::Single(Action::VolumeUp),
+    );
+    let mut orch = orchestrator(config);
+    orch.devices = vec![AgentDevice {
+        wpid: Some(dialpad.product_id),
+        kind: DeviceKind::Dialpad,
+        ..dev("dialpad", 1, true)
+    }];
+
+    let spec = sole_keyboard_spec(&orch).expect("a bound direction publishes a spec");
+    assert!(matches!(spec.route, DeviceRoute::Bolt { slot: 1, .. }));
+    assert_eq!(spec.dialpad, Some(dialpad));
+    assert_eq!(
+        spec.rotary,
+        std::collections::BTreeSet::from([Rotary::Dial])
+    );
+
+    orch.devices[0].wpid = Some(0x408a);
+    let spec = sole_keyboard_spec(&orch).expect("still a bound keyboard");
+    assert_eq!(spec.dialpad, None);
 }

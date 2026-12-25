@@ -64,6 +64,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
             slot,
         }),
         slot,
+        wpid: None,
         serial: None,
         unit_id: [0; 4],
         capabilities: None,

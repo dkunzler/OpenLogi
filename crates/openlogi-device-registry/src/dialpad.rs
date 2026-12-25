@@ -37,7 +37,8 @@ pub struct DialpadKey {
 pub struct DialpadDescriptor {
     /// USB vendor ID.
     pub vendor_id: u16,
-    /// Product ID (the Bluetooth PID for a Bluetooth-only device).
+    /// Product ID: the Bluetooth PID, which is also the wireless PID the
+    /// dialpad reports through a Logi Bolt receiver.
     pub product_id: u16,
     /// Marketed product name.
     pub name: &'static str,
@@ -90,6 +91,14 @@ pub fn find_dialpad(vendor_id: u16, product_id: u16) -> Option<&'static DialpadD
         .find(|d| d.vendor_id == vendor_id && d.product_id == product_id)
 }
 
+/// Finds a dialpad descriptor by the wireless PID a receiver reports for a
+/// paired device. A Bolt-paired MX Creative Dialpad reports its Bluetooth PID
+/// (`0xbc00`) there, so the registry's product ID names it on both links.
+#[must_use]
+pub fn find_dialpad_by_wpid(wpid: u16) -> Option<&'static DialpadDescriptor> {
+    find_dialpad(LOGITECH_VENDOR_ID, wpid)
+}
+
 impl DialpadDescriptor {
     /// The key with control ID `cid`, if it is one of this dialpad's.
     #[must_use]
@@ -112,5 +121,7 @@ mod tests {
             Some(DialpadKeyPosition::BottomRight)
         );
         assert!(find_dialpad(LOGITECH_VENDOR_ID, 0xc354).is_none());
+        assert_eq!(find_dialpad_by_wpid(0xbc00), Some(dialpad));
+        assert!(find_dialpad_by_wpid(0xb042).is_none());
     }
 }

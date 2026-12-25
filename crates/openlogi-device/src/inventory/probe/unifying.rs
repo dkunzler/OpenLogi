@@ -34,7 +34,7 @@ use crate::inventory::cache::{
 };
 use crate::inventory::events::EventSubscriptionHandle;
 use crate::inventory::features::ProbedFeatures;
-use crate::inventory::mappings::{map_unifying_kind, resolve_device_kind};
+use crate::inventory::mappings::{map_unifying_kind, receiver_device_kind};
 
 /// Receivers already warned about a missing UID. One that never answers it
 /// (the C534 Nano) would otherwise repeat the warning on every probe pass.
@@ -457,7 +457,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
         slot,
         codename,
         wpid: Some(wpid),
-        kind: resolve_device_kind(probe.kind, register_kind),
+        kind: receiver_device_kind(Some(wpid), probe.kind, register_kind),
         online,
         battery: probe.battery,
         model_info: probe.model_info,

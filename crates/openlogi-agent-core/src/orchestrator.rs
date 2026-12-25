@@ -101,6 +101,10 @@ struct AgentDevice {
     model_key: String,
     route: Option<DeviceRoute>,
     slot: u8,
+    /// [`PairedDevice::wpid`](openlogi_core::device::PairedDevice::wpid):
+    /// with the route, what names a known dialpad behind a receiver
+    /// ([`DeviceRoute::dialpad`]). `None` for a standalone device.
+    wpid: Option<u16>,
     serial: Option<String>,
     unit_id: [u8; 4],
     capabilities: Option<Capabilities>,
@@ -1265,6 +1269,7 @@ impl Orchestrator {
                     "binding names a control OpenLogi never diverts as a key — left native"
                 );
             }
+            let dialpad = route.dialpad(chosen.dev.wpid);
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
                 route,
@@ -1274,6 +1279,7 @@ impl Orchestrator {
                 gaming: chosen.gaming,
                 gaming_mode: self.config.gaming_key_mode(&chosen.dev.config_key),
                 rotary: chosen.divert.rotary,
+                dialpad,
                 rotary_sensitivity: self.config.thumbwheel_sensitivity(&chosen.dev.config_key),
                 bindings: chosen.bindings,
             });

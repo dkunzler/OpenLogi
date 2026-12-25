@@ -163,6 +163,11 @@ async fn dialpad_dial_replay(name: &str, restore_reply: [u8; 3]) -> ArmedReplay 
 fn dial_wanted() -> KeyboardWanted {
     KeyboardWanted {
         rotary: BTreeSet::from([Rotary::Dial]),
+        dialpad: openlogi_core::hid::DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: DIALPAD_PRODUCT_ID,
+        }
+        .dialpad(None),
         ..KeyboardWanted::default()
     }
 }
@@ -1136,6 +1141,7 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
         grid: BTreeMap::new(),
         gaming: GamingWanted::default(),
         rotary: BTreeSet::new(),
+        dialpad: None,
     }
 }
 

@@ -207,12 +207,14 @@ impl super::AppState {
     }
 
     /// The known dialpad the selected device is ([`DeviceRoute::dialpad`]),
-    /// or `None` for any other device. Like [`Self::current_keypad`], an
-    /// offline dialpad is still recognized through its saved links, so it
-    /// keeps its dial, roller, and keys while it sleeps.
+    /// or `None` for any other device. A Bolt-paired dialpad is named by its
+    /// wpid. Like [`Self::current_keypad`], an offline Bluetooth dialpad is
+    /// still recognized through its saved links, so it keeps its dial,
+    /// roller, and keys while it sleeps.
     #[must_use]
     pub fn current_dialpad(&self) -> Option<&'static DialpadDescriptor> {
-        self.current_route_identity(DeviceRoute::dialpad)
+        let wpid = self.current_record()?.wpid;
+        self.current_route_identity(|route| route.dialpad(wpid))
     }
 
     /// What `identify` says the selected device is: asked of its live route
@@ -1058,12 +1060,13 @@ fn demo_keyboard() -> DeviceRecord {
 
 /// Last step of the device-kind precedence chain:
 ///
-/// > **asset registry** > HID++ `0x0005` > register
+/// > **asset registry** > receiver identity > HID++ `0x0005` > register
 ///
 /// where *register* is the Bolt pairing register for receiver-attached
 /// devices and the curated identity registry (`direct_identity_kind`) on the
-/// direct path. The two HID++ sources are already folded into `hid_kind` by
-/// `resolve_device_kind` (`crates/openlogi-device/src/inventory/mappings.rs`);
+/// direct path, and *receiver identity* is that registry asked by wpid
+/// (`receiver_device_kind`). Those sources are already folded into `hid_kind`
+/// by `resolve_device_kind` (`crates/openlogi-device/src/inventory/mappings.rs`);
 /// this applies the final override. Adding a kind source means slotting it
 /// into this one chain — here if it should beat the HID++ sources, in
 /// `resolve_device_kind` otherwise — and updating both docs.

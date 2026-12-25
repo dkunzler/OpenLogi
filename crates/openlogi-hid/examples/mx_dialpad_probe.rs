@@ -34,7 +34,7 @@ fn dialpad_cids() -> Vec<u16> {
         vendor_id: VID,
         product_id: PID,
     }
-    .dialpad()
+    .dialpad(None)
     .map_or_default(|dialpad| dialpad.keys.iter().map(|key| key.cid).collect())
 }
 

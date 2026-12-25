@@ -19,6 +19,7 @@ use std::sync::{Arc, Weak};
 use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, Rotary};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::{GamingKeyMode, ThumbwheelSensitivity};
+use openlogi_core::hid::DialpadDescriptor;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     GamingWanted, KeyboardWanted, PendingCaptureRestore, run_keyboard_capture_session,
@@ -81,6 +82,9 @@ pub struct KeyboardSpec {
     /// A dialpad's rotary controls to divert, for exactly the ones with a
     /// bound direction.
     pub rotary: BTreeSet<Rotary>,
+    /// The known dialpad the keyboard is ([`DeviceRoute::dialpad`]), which
+    /// says which of its rollers is the dial. `None` for any other keyboard.
+    pub dialpad: Option<&'static DialpadDescriptor>,
     /// How many discrete steps (or how much scroll) a revolution of a rotary
     /// control produces, relative to the default.
     pub rotary_sensitivity: ThumbwheelSensitivity,
@@ -359,6 +363,7 @@ fn wanted_sessions(
                         grid: spec.grid.clone(),
                         gaming: spec.gaming.clone(),
                         rotary: spec.rotary.clone(),
+                        dialpad: spec.dialpad,
                     },
                 },
             )

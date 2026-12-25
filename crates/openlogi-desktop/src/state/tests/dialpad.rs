@@ -66,6 +66,61 @@ fn the_dialpad_is_the_dialpad_and_the_keypad_is_not() {
     assert_eq!(keypad.current_dialpad(), None);
 }
 
+/// A dialpad paired to a Bolt receiver: its route names only the slot, and
+/// the wpid it reports there (its Bluetooth PID) is what names it — whatever
+/// kind the inventory reported.
+#[test]
+fn a_bolt_paired_dialpad_is_the_dialpad() {
+    let bolt = |wpid, kind| {
+        let inventory = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Logi Bolt Receiver".to_string(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("OL-BOLT-UID-0003".to_string()),
+            },
+            paired: vec![PairedDevice {
+                slot: 1,
+                codename: Some("MX Creative Dialpad".to_string()),
+                wpid: Some(wpid),
+                kind,
+                online: true,
+                battery: None,
+                model_info: Some(DeviceModelInfo {
+                    entity_count: 3,
+                    serial_number: Some("DIALPAD-0002".to_string()),
+                    unit_id: [0x4f, 0x4c, 0x44, 0x05],
+                    transports: DeviceTransports::default(),
+                    model_ids: [wpid, 0, 0],
+                    extended_model_id: 0,
+                }),
+                capabilities: Some(Capabilities::presumed_from_kind(kind)),
+                settings_revision: 0,
+                hidpp10: false,
+            }],
+        };
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        AppState::new(Sources {
+            inventories: &[inventory],
+            ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+        })
+    };
+
+    for kind in [DeviceKind::Dialpad, DeviceKind::Headset] {
+        let state = bolt(0xbc00, kind);
+        assert!(matches!(
+            state.current_record().unwrap().route,
+            Some(DeviceRoute::Bolt { slot: 1, .. })
+        ));
+        assert_eq!(
+            state.current_dialpad().map(|dialpad| dialpad.name),
+            Some("MX Creative Dialpad"),
+            "reported as {kind:?}"
+        );
+    }
+    assert_eq!(bolt(0xb042, DeviceKind::Mouse).current_dialpad(), None);
+}
+
 /// A sleeping dialpad has no live route; the route its saved entry records
 /// still names it, so its dial, roller, and keys stay bindable.
 #[test]

@@ -16,7 +16,7 @@ use hidpp::register::battery::{
     StatusReading,
 };
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
-use openlogi_device_registry::dialpad::find_dialpad;
+use openlogi_device_registry::dialpad::{find_dialpad, find_dialpad_by_wpid};
 use openlogi_device_registry::keypad::find_keypad;
 
 /// Trim NUL padding and whitespace from a `DeviceInformation` serial; an
@@ -88,10 +88,12 @@ pub(crate) fn map_device_type(ty: HidppDeviceType) -> DeviceKind {
 
 /// First step of the device-kind precedence chain:
 ///
-/// > asset registry > **HID++ `0x0005`** > **register**
+/// > asset registry > [receiver identity] > **HID++ `0x0005`** > **register**
 ///
 /// where *register* is the Bolt pairing register on the receiver path and the
-/// curated identity registry (`direct_identity_kind`) on the direct path. This
+/// curated identity registry (`direct_identity_kind`) on the direct path, and
+/// *receiver identity* is that registry asked by wpid on the receiver path
+/// ([`receiver_device_kind`]). This
 /// folds the two HID++ sources; the GUI applies the final asset-registry
 /// override in `effective_kind` (`crates/openlogi-desktop/src/state/devices.rs`).
 /// Adding a kind source means slotting it into this one chain — and updating
@@ -107,6 +109,27 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
     match probed {
         Some(kind) if kind != DeviceKind::Unknown => kind,
         _ => register,
+    }
+}
+
+/// The kind of a receiver-paired device: a product the curated identity
+/// registry knows by its wireless PID first, then [`resolve_device_kind`].
+///
+/// The registry beats `0x0005` here because `0x0005` has no type for what it
+/// names: the MX Creative Dialpad paired to a Bolt receiver reports no
+/// modelled type, and its pairing register calls it a headset, which would
+/// keep it off the keyboard capture plane — its keys and dial would stay
+/// native. The direct path needs no such override: there the registry is the
+/// register itself ([`direct_identity_kind`]).
+pub(crate) fn receiver_device_kind(
+    wpid: Option<u16>,
+    probed: Option<DeviceKind>,
+    register: DeviceKind,
+) -> DeviceKind {
+    if wpid.and_then(find_dialpad_by_wpid).is_some() {
+        DeviceKind::Dialpad
+    } else {
+        resolve_device_kind(probed, register)
     }
 }
 
@@ -394,8 +417,8 @@ mod tests {
         HidppLegacyBatteryStatus, HidppVoltageChargingStatus, StatusReading, UnifyingDeviceKind,
         charge_register_battery_info, coarse_legacy_battery_level, direct_identity_kind,
         legacy_battery_info, legacy_battery_level_from_percentage, map_unifying_kind,
-        map_voltage_battery_status, resolve_device_kind, status_register_battery_info,
-        voltage_battery_percentage,
+        map_voltage_battery_status, receiver_device_kind, resolve_device_kind,
+        status_register_battery_info, voltage_battery_percentage,
     };
 
     #[test]
@@ -709,6 +732,27 @@ mod tests {
             .ok()
             .map(map_legacy_battery_status);
         assert_eq!(mapped, Some(BatteryStatus::Unknown));
+    }
+
+    #[test]
+    fn receiver_device_kind_claims_a_bolt_paired_dialpad_by_wpid() {
+        assert_eq!(
+            receiver_device_kind(Some(0xbc00), Some(DeviceKind::Unknown), DeviceKind::Headset),
+            DeviceKind::Dialpad,
+        );
+        assert_eq!(
+            receiver_device_kind(Some(0xbc00), Some(DeviceKind::Headset), DeviceKind::Headset),
+            DeviceKind::Dialpad,
+        );
+        // Every other wpid keeps the 0x0005-over-register chain.
+        assert_eq!(
+            receiver_device_kind(Some(0xb042), Some(DeviceKind::Mouse), DeviceKind::Keyboard),
+            DeviceKind::Mouse,
+        );
+        assert_eq!(
+            receiver_device_kind(None, None, DeviceKind::Headset),
+            DeviceKind::Headset,
+        );
     }
 
     #[test]

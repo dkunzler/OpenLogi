@@ -47,6 +47,7 @@ use hidpp::feature::multi_roller::{
 };
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
+use openlogi_core::hid::DialpadDescriptor;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
@@ -115,11 +116,15 @@ pub struct KeyboardWanted {
     /// which keys above it to listen to.
     pub gaming: GamingWanted,
     /// Dialpad rotary controls to divert over `0x4610` MultiRoller. Only a
-    /// known dialpad ([`DeviceRoute::dialpad`]) says which roller is which
-    /// control; on any other device they are skipped with a debug log.
+    /// known dialpad ([`Self::dialpad`]) says which roller is which control;
+    /// on any other device they are skipped with a debug log.
+    pub rotary: BTreeSet<Rotary>,
+    /// The known dialpad this keyboard is, resolved by the caller from the
+    /// route and the paired device's wpid ([`DeviceRoute::dialpad`]): a
+    /// receiver route alone cannot say. Read once when the session arms.
     ///
     /// [`DeviceRoute::dialpad`]: openlogi_core::hid::DeviceRoute::dialpad
-    pub rotary: BTreeSet<Rotary>,
+    pub dialpad: Option<&'static DialpadDescriptor>,
 }
 
 /// What a session does with a G-series keyboard's gaming cluster.
@@ -200,7 +205,8 @@ async fn arm_keyboard(
     // Subscribed before the first diversion write (see
     // `subscribe_reporting_changes`).
     let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
-    let rollers = arm_rollers(shared, &device).await?;
+    let dialpad = wanted.borrow().dialpad;
+    let rollers = arm_rollers(shared, &device, dialpad).await?;
     let armed = ArmedKeys {
         controls,
         table,
@@ -220,12 +226,13 @@ async fn arm_keyboard(
 
 /// Resolve a dialpad's `0x4610` rollers to its rotary controls. Writes
 /// nothing: a roller is diverted only once a binding wants it. `None` when
-/// the route is no known dialpad or the device lacks the feature.
+/// the device is no known dialpad or lacks the feature.
 async fn arm_rollers(
     shared: &SharedChannel,
     device: &hidpp::device::Device,
+    dialpad: Option<&'static DialpadDescriptor>,
 ) -> Result<Option<ArmedRollers>, CaptureError> {
-    let Some(dialpad) = shared.route().dialpad() else {
+    let Some(dialpad) = dialpad else {
         return Ok(None);
     };
     let Some(info) = device
