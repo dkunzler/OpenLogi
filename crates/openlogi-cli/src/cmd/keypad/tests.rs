@@ -8,7 +8,7 @@ use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
 use openlogi_ipc::testing::{Answer, in_memory_agent};
 use openlogi_ipc::{
     AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, ForegroundApps, InventoryHealth,
-    KeyImageError, MAX_KEY_IMAGE_BYTES,
+    KeyImageError, KeypadPageError, KeypadPageState, MAX_KEY_IMAGE_BYTES,
 };
 
 use super::*;
@@ -294,5 +294,87 @@ fn only_a_grid_key_is_accepted() {
             error.contains("is not a keypad grid key"),
             "{refused}: {error}"
         );
+    }
+}
+
+fn page_args(set: Option<u8>) -> KeypadArgs {
+    KeypadArgs {
+        device: None,
+        action: KeypadAction::Page {
+            set: set.map(|n| KeypadPage::new(n).unwrap()),
+        },
+    }
+}
+
+fn page_state(page: u8, pages: u8) -> KeypadPageState {
+    KeypadPageState {
+        page: KeypadPage::new(page).unwrap(),
+        pages: KeypadPage::new(pages).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn page_prints_the_keypads_current_page() {
+    let (result, out) = script(
+        page_args(None),
+        vec![
+            snapshot_step(vec![mouse(), keypad()]),
+            reply(|request| {
+                let AgentRequest::KeypadPage { route } = request else {
+                    panic!("expected keypad_page, got {request:?}");
+                };
+                assert_eq!(route, keypad_route());
+                AgentResponse::KeypadPage(Ok(page_state(1, 2)))
+            }),
+        ],
+    )
+    .await;
+
+    result.unwrap();
+    assert!(out.trim_end().ends_with(": page 1 of 2"), "{out}");
+}
+
+#[tokio::test]
+async fn page_set_turns_the_keypad_and_reports_a_refusal() {
+    let (result, out) = script(
+        page_args(Some(2)),
+        vec![
+            snapshot_step(vec![keypad()]),
+            reply(|request| {
+                let AgentRequest::SetKeypadPage { route, page } = request else {
+                    panic!("expected set_keypad_page, got {request:?}");
+                };
+                assert_eq!(route, keypad_route());
+                assert_eq!(page, KeypadPage::new(2).unwrap());
+                AgentResponse::SetKeypadPage(Ok(page_state(2, 2)))
+            }),
+        ],
+    )
+    .await;
+    result.unwrap();
+    assert!(out.trim_end().ends_with(": page 2 of 2"), "{out}");
+
+    let (result, _) = script(
+        page_args(Some(3)),
+        vec![
+            snapshot_step(vec![keypad()]),
+            reply(|_| {
+                AgentResponse::SetKeypadPage(Err(KeypadPageError::PageOutOfRange {
+                    pages: KeypadPage::new(2).unwrap(),
+                }))
+            }),
+        ],
+    )
+    .await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("to page 3"), "{error}");
+    assert!(error.contains("no page past page 2"), "{error}");
+}
+
+#[test]
+fn page_numbers_are_checked_before_the_agent_is_asked() {
+    assert_eq!(page_number("2"), Ok(KeypadPage::new(2).unwrap()));
+    for bad in ["0", "16", "x", "-1"] {
+        assert!(page_number(bad).is_err(), "{bad}");
     }
 }

@@ -206,6 +206,9 @@ pub use succession::Identity;
 ///      `Agent::list_modules` with [`ModuleStatus`], [`ModuleInfo`] and
 ///      [`ModuleState`] after the key image calls: a key bound to a key
 ///      module, and the modules the agent found and runs.
+///      `Agent::{keypad_page, set_keypad_page}` with [`KeypadPageState`] and
+///      [`KeypadPageError`] appended after `list_modules`: reading and
+///      turning a keypad's current binding page from outside the keypad.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -262,6 +265,33 @@ pub enum KeyImageError {
     /// The image is not a PNG or JPEG the agent could decode.
     #[error("the image could not be read: {0}")]
     Undecodable(String),
+}
+
+/// The binding page a keypad shows now and how many pages it has, as
+/// [`Agent::keypad_page`] and [`Agent::set_keypad_page`] report them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeypadPageState {
+    /// The page the keypad's keys show and dispatch now.
+    pub page: KeypadPage,
+    /// The keypad's last page: its configured page count.
+    pub pages: KeypadPage,
+}
+
+/// Why the agent refused [`Agent::keypad_page`] or
+/// [`Agent::set_keypad_page`].
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum KeypadPageError {
+    /// The agent knows no device at the route.
+    #[error("no device is known at that route")]
+    DeviceNotFound,
+    /// The device has no keypad keys, so it has no pages.
+    #[error("the device has no keypad pages")]
+    NoKeyDisplay,
+    /// The page is past the keypad's last page, `pages`.
+    #[error("the keypad has no page past page {pages}")]
+    PageOutOfRange { pages: KeypadPage },
 }
 
 /// One folder in the modules directory, as [`Agent::list_modules`] reports
@@ -1419,4 +1449,16 @@ pub trait Agent {
     /// in folder-name order. Empty until the agent arms, and when no module
     /// is installed.
     async fn list_modules() -> Vec<ModuleStatus>;
+    /// The binding page the keypad on `route` shows now, and its page count.
+    /// The current page is the agent's runtime state: page 1 after the agent
+    /// starts, then wherever the keypad's page keys or
+    /// [`Agent::set_keypad_page`] turned it.
+    async fn keypad_page(route: DeviceRoute) -> Result<KeypadPageState, KeypadPageError>;
+    /// Turn the keypad on `route` to `page`, as its page keys would: its keys
+    /// show and dispatch that page's bindings from now on. Answers with the
+    /// page it shows then. Turning to the current page changes nothing.
+    async fn set_keypad_page(
+        route: DeviceRoute,
+        page: KeypadPage,
+    ) -> Result<KeypadPageState, KeypadPageError>;
 }

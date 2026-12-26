@@ -21,7 +21,7 @@ use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{self, Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::ActionDispatcher;
 use openlogi_agent_core::watchers::key_display::KeyImage;
-use openlogi_core::binding::{ActionRingSlot, ButtonId, GridSlot};
+use openlogi_core::binding::{ActionRingSlot, ButtonId, GridSlot, KeypadPage};
 use openlogi_core::config::{ConfigFile, ConfigRevision, Lighting};
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{
@@ -34,10 +34,10 @@ use openlogi_ipc::transport;
 use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
-    FlowPairingCommandError, Generation, Identity, KeyImageError, LockKeyObservation, ModuleStatus,
-    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
-    PairingFailure, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
-    check_key_image_size,
+    FlowPairingCommandError, Generation, Identity, KeyImageError, KeypadPageError, KeypadPageState,
+    LockKeyObservation, ModuleStatus, MonitorEvent, NoticeObservation, Observation,
+    PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingUpdate, RingObservation,
+    SavedConfig, SavedConfigVerdict, check_key_image_size,
 };
 use succession::Compat;
 
@@ -648,6 +648,29 @@ impl Agent for AgentServer {
 
     async fn list_modules(self, _: Context) -> Vec<ModuleStatus> {
         self.modules.statuses()
+    }
+
+    async fn keypad_page(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        self.orchestrator.lock().await.keypad_page_state(&route)
+    }
+
+    async fn set_keypad_page(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        page: KeypadPage,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        let state = self
+            .orchestrator
+            .lock()
+            .await
+            .set_keypad_page(&route, page)?;
+        info!(%route, page = %state.page, "set_keypad_page");
+        Ok(state)
     }
 }
 

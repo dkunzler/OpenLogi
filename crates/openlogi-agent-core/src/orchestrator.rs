@@ -39,7 +39,10 @@ use openlogi_hid::{
 };
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
-use openlogi_ipc::{InventoryHealth, KeyImageError, LockKeyChange, NoticeKind, SavedConfig};
+use openlogi_ipc::{
+    InventoryHealth, KeyImageError, KeypadPageError, KeypadPageState, LockKeyChange, NoticeKind,
+    SavedConfig,
+};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -1304,6 +1307,43 @@ impl Orchestrator {
         info!(key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
+    }
+
+    /// The page the keypad on `route` shows now, and its page count.
+    pub fn keypad_page_state(
+        &self,
+        route: &DeviceRoute,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        let key = self
+            .key_display_device(route)
+            .map_err(|error| page_lookup_error(&error))?;
+        Ok(KeypadPageState {
+            page: self.keypad_page(&key),
+            pages: self.config.keypad_pages(&key),
+        })
+    }
+
+    /// Turn the keypad on `route` to `page`, as its page keys would, and
+    /// republish what its keys dispatch and show. Turning to the page it
+    /// already shows republishes nothing.
+    pub fn set_keypad_page(
+        &mut self,
+        route: &DeviceRoute,
+        page: KeypadPage,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        let key = self
+            .key_display_device(route)
+            .map_err(|error| page_lookup_error(&error))?;
+        let pages = self.config.keypad_pages(&key);
+        if page > pages {
+            return Err(KeypadPageError::PageOutOfRange { pages });
+        }
+        if self.keypad_page(&key) != page {
+            info!(key, page = %page, of = %pages, "keypad page set");
+            self.keypad_pages.insert(key, page);
+            self.publish_device_runtime();
+        }
+        Ok(KeypadPageState { page, pages })
     }
 
     /// Show `image` on the keypad key at `slot` of the device on `route`, in
@@ -2846,6 +2886,14 @@ fn key_face(binding: Option<&Binding>) -> KeyFace {
         .map_or(KeyFace::Blank, |action| {
             KeyFace::Icon(ActionRingIcon::for_action(&action))
         })
+}
+
+/// [`Orchestrator::key_display_device`]'s refusal as a keypad page call's.
+fn page_lookup_error(error: &KeyImageError) -> KeypadPageError {
+    match error {
+        KeyImageError::DeviceNotFound => KeypadPageError::DeviceNotFound,
+        _ => KeypadPageError::NoKeyDisplay,
+    }
 }
 
 /// Which of `bindings` the keyboard capture session takes over.

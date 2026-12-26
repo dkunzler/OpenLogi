@@ -1,9 +1,10 @@
-//! `openlogi keypad`: show an image on a keypad LCD key, through the running
-//! agent.
+//! `openlogi keypad`: show an image on a keypad LCD key, or read and turn the
+//! keypad's page, through the running agent.
 //!
-//! The image is the agent's runtime state, not configuration: it stands in
+//! Both are the agent's runtime state, not configuration. An image stands in
 //! for the key's binding icon until it is cleared or the agent restarts, and
-//! pressing the key still runs its binding.
+//! pressing the key still runs its binding. The page starts at 1 when the
+//! agent starts, and the keypad's own page keys keep turning it.
 
 use std::fs;
 use std::io::{self, Write};
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow};
 use clap::{Args, Subcommand};
-use openlogi_core::binding::ButtonId;
+use openlogi_core::binding::{ButtonId, KeypadPage};
 use openlogi_hid::key_display_for;
 use openlogi_ipc::client::ConnectError;
 use openlogi_ipc::{AgentClient, check_key_image_size};
@@ -21,7 +22,7 @@ use crate::agent::{self, CallFailure};
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Requires a running, compatible OpenLogi agent in the same OPENLOGI_PROFILE. Without --device, selects the one online device with LCD keys. The image lives in the agent's memory only: an agent restart clears it."
+    after_help = "Requires a running, compatible OpenLogi agent in the same OPENLOGI_PROFILE. Without --device, selects the one online device with LCD keys. Images and the current page live in the agent's memory only: an agent restart clears images and returns to page 1."
 )]
 pub struct KeypadArgs {
     /// Select one online device by a case-insensitive name substring.
@@ -53,6 +54,36 @@ pub enum KeypadAction {
         #[arg(long, value_name = "KEY", value_parser = grid_key)]
         key: ButtonId,
     },
+    /// Print the page the keypad shows, as `page N of M`, or turn it.
+    ///
+    /// Turning to a page works like the keypad's own page keys: its keys
+    /// show and run that page's bindings until the page is turned again.
+    Page {
+        /// Turn to this page (1 to the keypad's page count) and print it.
+        #[arg(long, value_name = "N", value_parser = page_number)]
+        set: Option<KeypadPage>,
+    },
+}
+
+/// Parse a keypad page number.
+fn page_number(raw: &str) -> Result<KeypadPage, String> {
+    raw.parse::<u8>()
+        .ok()
+        .and_then(KeypadPage::new)
+        .ok_or_else(|| {
+            format!(
+                "`{raw}` is not a keypad page; pages are numbered from 1 to {}",
+                KeypadPage::MAX
+            )
+        })
+}
+
+/// What one `openlogi keypad` run asks the agent, once a file to send has
+/// been read.
+enum Request {
+    SetImage(ButtonId, Vec<u8>),
+    ClearImage(ButtonId),
+    Page(Option<KeypadPage>),
 }
 
 /// Parse a keypad grid key's config name, refusing every other button.
@@ -80,15 +111,16 @@ async fn execute(
     out: &mut impl Write,
 ) -> Result<()> {
     // A file that cannot be sent fails here, before the agent is asked.
-    let (key, image) = match args.action {
+    let request = match args.action {
         KeypadAction::SetImage { key, file } => {
             let unreadable = || format!("could not read {}", file.display());
             let len = fs::metadata(&file).with_context(unreadable)?.len();
             check_key_image_size(usize::try_from(len).unwrap_or(usize::MAX))
                 .with_context(|| format!("{} cannot be sent", file.display()))?;
-            (key, Some(fs::read(&file).with_context(unreadable)?))
+            Request::SetImage(key, fs::read(&file).with_context(unreadable)?)
         }
-        KeypadAction::ClearImage { key } => (key, None),
+        KeypadAction::ClearImage { key } => Request::ClearImage(key),
+        KeypadAction::Page { set } => Request::Page(set),
     };
     let client = connection.context(
         "keypad requires a running, compatible OpenLogi agent; start the matching OpenLogi build with the same OPENLOGI_PROFILE",
@@ -101,27 +133,51 @@ async fn execute(
         "a device with LCD keys",
         |_, route| route.is_some_and(|route| key_display_for(route).is_some()),
     )?;
-    let key_name = key.config_name();
-
-    if let Some(image) = image {
-        agent::call(client.set_key_image(context::current(), route.clone(), key, image))
-            .await
-            .map_err(call_error)?
-            .with_context(|| {
-                format!("could not set the image on {key_name} of {name} ({route})")
-            })?;
-        writeln!(
-            out,
-            "{name} ({route}): {key_name} shows the image until it is cleared or the agent restarts"
-        )?;
-    } else {
-        agent::call(client.clear_key_image(context::current(), route.clone(), key))
-            .await
-            .map_err(call_error)?
-            .with_context(|| {
-                format!("could not clear the image on {key_name} of {name} ({route})")
-            })?;
-        writeln!(out, "{name} ({route}): {key_name} shows its binding again")?;
+    match request {
+        Request::SetImage(key, image) => {
+            let key_name = key.config_name();
+            agent::call(client.set_key_image(context::current(), route.clone(), key, image))
+                .await
+                .map_err(call_error)?
+                .with_context(|| {
+                    format!("could not set the image on {key_name} of {name} ({route})")
+                })?;
+            writeln!(
+                out,
+                "{name} ({route}): {key_name} shows the image until it is cleared or the agent restarts"
+            )?;
+        }
+        Request::ClearImage(key) => {
+            let key_name = key.config_name();
+            agent::call(client.clear_key_image(context::current(), route.clone(), key))
+                .await
+                .map_err(call_error)?
+                .with_context(|| {
+                    format!("could not clear the image on {key_name} of {name} ({route})")
+                })?;
+            writeln!(out, "{name} ({route}): {key_name} shows its binding again")?;
+        }
+        Request::Page(set) => {
+            let state = match set {
+                Some(page) => {
+                    agent::call(client.set_keypad_page(context::current(), route.clone(), page))
+                        .await
+                        .map_err(call_error)?
+                        .with_context(|| {
+                            format!("could not turn {name} ({route}) to page {page}")
+                        })?
+                }
+                None => agent::call(client.keypad_page(context::current(), route.clone()))
+                    .await
+                    .map_err(call_error)?
+                    .with_context(|| format!("could not read the page of {name} ({route})"))?,
+            };
+            writeln!(
+                out,
+                "{name} ({route}): page {} of {}",
+                state.page, state.pages
+            )?;
+        }
     }
     Ok(())
 }

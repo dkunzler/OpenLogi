@@ -60,10 +60,11 @@ use openlogi_ipc::{
     ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
     FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
     FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
-    KeyImageError, LockKeyChange, LockKeyObservation, ModuleInfo, ModuleState, ModuleStatus,
-    MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation, ObservedLight,
-    PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase, PairingUpdate,
-    RingObservation, SavedConfig, SavedConfigVerdict, SecureInput, VirtualKeyboardStatus,
+    KeyImageError, KeypadPageError, KeypadPageState, LockKeyChange, LockKeyObservation, ModuleInfo,
+    ModuleState, ModuleStatus, MonitorEvent, Notice, NoticeKind, NoticeObservation, Observation,
+    ObservedLight, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
+    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, SecureInput,
+    VirtualKeyboardStatus,
 };
 use succession::{Compat, Run};
 
@@ -1619,4 +1620,37 @@ fn disable_keys_requests_are_appended() {
         },
         "2d000846303044434146450101",
     );
+}
+
+/// `keypad_page` and `set_keypad_page` are appended after `list_modules`.
+#[test]
+fn keypad_page_calls() {
+    let route = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xc354,
+    };
+    let page = |n| KeypadPage::new(n).expect("a valid page");
+    assert_wire(
+        &AgentRequest::KeypadPage {
+            route: route.clone(),
+        },
+        "3d02fb6d04fb54c3",
+    );
+    assert_wire(
+        &AgentRequest::SetKeypadPage {
+            route,
+            page: page(2),
+        },
+        "3e02fb6d04fb54c302",
+    );
+    assert_wire(
+        &Ok::<KeypadPageState, KeypadPageError>(KeypadPageState {
+            page: page(2),
+            pages: page(3),
+        }),
+        "000203",
+    );
+    assert_wire(&KeypadPageError::DeviceNotFound, "00");
+    assert_wire(&KeypadPageError::NoKeyDisplay, "01");
+    assert_wire(&KeypadPageError::PageOutOfRange { pages: page(3) }, "0203");
 }

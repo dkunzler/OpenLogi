@@ -483,6 +483,23 @@ impl Agent for TestAgent {
         unreachable!("profile capture never lists key modules")
     }
 
+    async fn keypad_page(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+    ) -> Result<openlogi_ipc::KeypadPageState, openlogi_ipc::KeypadPageError> {
+        unreachable!("profile capture never reads a keypad page")
+    }
+
+    async fn set_keypad_page(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _page: openlogi_core::binding::KeypadPage,
+    ) -> Result<openlogi_ipc::KeypadPageState, openlogi_ipc::KeypadPageError> {
+        unreachable!("profile capture must never turn a keypad page")
+    }
+
     async fn reload_saved_config(
         self,
         _: TarpcContext,

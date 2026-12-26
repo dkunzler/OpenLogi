@@ -1663,6 +1663,82 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     );
 }
 
+/// Setting the page from outside works like the page keys: the keypad's
+/// keys show and dispatch that page, a page past the last is refused, and
+/// the page keys go on from where it was set.
+#[test]
+fn a_keypad_page_set_from_outside_turns_what_the_keys_show_and_run() {
+    use crate::runtime::PageTurn;
+    use crate::watchers::key_display::KeyFace;
+    use openlogi_core::binding::ActionRingIcon;
+    use openlogi_ipc::{KeypadPageError, KeypadPageState};
+    let mut orch = paged_keypad();
+    let route = keypad_route();
+    let face = |orch: &Orchestrator, key| orch.key_display_specs_for()[0].faces[&key].clone();
+    let icon = |action: Action| KeyFace::Icon(ActionRingIcon::for_action(&action));
+
+    assert_eq!(
+        orch.keypad_page_state(&route),
+        Ok(KeypadPageState {
+            page: page(1),
+            pages: page(2)
+        })
+    );
+    assert_eq!(
+        orch.set_keypad_page(&route, page(2)),
+        Ok(KeypadPageState {
+            page: page(2),
+            pages: page(2)
+        })
+    );
+    assert_eq!(orch.keypad_page_state(&route).unwrap().page, page(2));
+    assert_eq!(face(&orch, GridKey::Middle), icon(Action::Paste));
+    assert_eq!(
+        sole_keyboard_spec(&orch)
+            .unwrap()
+            .bindings
+            .get(&ButtonId::grid(GridKey::Middle)),
+        Some(&Binding::Single(Action::Paste)),
+        "a press runs page 2's binding"
+    );
+
+    assert_eq!(
+        orch.set_keypad_page(&route, page(3)),
+        Err(KeypadPageError::PageOutOfRange { pages: page(2) })
+    );
+    assert_eq!(orch.keypad_page_state(&route).unwrap().page, page(2));
+
+    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    assert_eq!(
+        orch.keypad_page_state(&route).unwrap().page,
+        page(1),
+        "the page keys turn on from the page that was set"
+    );
+}
+
+/// Only a keypad the agent knows has pages.
+#[test]
+fn keypad_page_calls_refuse_unknown_and_keyless_devices() {
+    use openlogi_ipc::KeypadPageError;
+    let mut orch = paged_keypad();
+    let mouse = DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb034,
+    };
+    assert_eq!(
+        orch.keypad_page_state(&mouse),
+        Err(KeypadPageError::DeviceNotFound)
+    );
+    orch.devices.push(AgentDevice {
+        route: Some(mouse.clone()),
+        ..dev("mouse", DIRECT_DEVICE_INDEX, true)
+    });
+    assert_eq!(
+        orch.set_keypad_page(&mouse, page(1)),
+        Err(KeypadPageError::NoKeyDisplay)
+    );
+}
+
 /// A single-page device has nothing to turn, a turn with no device is
 /// dropped, and a page the config has since removed reads as page 1.
 #[test]

@@ -57,7 +57,7 @@ use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::lock_keys::LockKeyIndicator;
 use openlogi_agent_core::notices::{LowBatteryWatch, NoticeBoard};
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::{ActionRingSlot, ButtonId};
+use openlogi_core::binding::{ActionRingSlot, ButtonId, KeypadPage};
 use openlogi_core::config::{AppSettings, Config, Lighting};
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
@@ -77,10 +77,10 @@ use openlogi_ipc::{
     ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
     BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, Identity, InventoryHealth,
-    KeyImageError, LockKeyChange, LockKeyObservation, ModuleInfo, ModuleState, ModuleStatus,
-    MonitorEvent, NoticeKind, NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION,
-    PairingCommandError, PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig,
-    SavedConfigVerdict, check_key_image_size,
+    KeyImageError, KeypadPageError, KeypadPageState, LockKeyChange, LockKeyObservation, ModuleInfo,
+    ModuleState, ModuleStatus, MonitorEvent, NoticeKind, NoticeObservation, OBSERVE_HOLD,
+    Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
+    PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict, check_key_image_size,
 };
 use succession::Compat;
 use tarpc::context::Context;
@@ -390,6 +390,12 @@ struct PairingSession {
     discovered: Option<FoundDevice>,
 }
 
+/// How many binding pages a mock keypad has.
+const MOCK_KEYPAD_PAGES: KeypadPage = match KeypadPage::new(2) {
+    Some(page) => page,
+    None => KeypadPage::FIRST,
+};
+
 /// Everything the RPCs read or mutate. Guarded by one async mutex; locks stay
 /// short and never span an await.
 struct State {
@@ -419,6 +425,8 @@ struct State {
     /// keeps it.
     low_battery: LowBatteryWatch,
     disable_keys_scenario: DisableKeysScenario,
+    /// The page each keypad was turned to; an unturned one shows page 1.
+    keypad_pages: Vec<(DeviceRoute, KeypadPage)>,
     disable_keys_reads: u64,
     disable_keys_writes: u64,
     reload_calls: u64,
@@ -455,6 +463,7 @@ impl State {
             next_pairing_id: 0,
             clock,
             battery_overrides: Vec::new(),
+            keypad_pages: Vec::new(),
             faults: Vec::new(),
             low_battery: LowBatteryWatch::default(),
             disable_keys_scenario,
@@ -669,6 +678,25 @@ impl State {
             .iter_mut()
             .find(|settings| settings.route == *route)
             .ok_or(WriteError::DeviceNotFound)
+    }
+
+    /// The page a keypad shows. The mock's keypads have [`MOCK_KEYPAD_PAGES`]
+    /// pages whatever the config says.
+    fn keypad_page(&self, route: &DeviceRoute) -> Result<KeypadPageState, KeypadPageError> {
+        self.check_key_image_target(route)
+            .map_err(|error| match error {
+                KeyImageError::DeviceNotFound => KeypadPageError::DeviceNotFound,
+                _ => KeypadPageError::NoKeyDisplay,
+            })?;
+        let page = self
+            .keypad_pages
+            .iter()
+            .find(|(stored, _)| stored == route)
+            .map_or(KeypadPage::FIRST, |(_, page)| *page);
+        Ok(KeypadPageState {
+            page,
+            pages: MOCK_KEYPAD_PAGES,
+        })
     }
 
     /// Refuse a key image change for a device the mock does not know, or one
@@ -1659,6 +1687,36 @@ impl Agent for MockAgent {
     /// every kind of row to draw.
     async fn list_modules(self, _: Context) -> Vec<ModuleStatus> {
         mock_modules()
+    }
+
+    async fn keypad_page(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        self.state.lock().await.keypad_page(&route)
+    }
+
+    async fn set_keypad_page(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        page: KeypadPage,
+    ) -> Result<KeypadPageState, KeypadPageError> {
+        let mut state = self.state.lock().await;
+        let current = state.keypad_page(&route)?;
+        if page > current.pages {
+            return Err(KeypadPageError::PageOutOfRange {
+                pages: current.pages,
+            });
+        }
+        state.keypad_pages.retain(|(stored, _)| *stored != route);
+        state.keypad_pages.push((route.clone(), page));
+        info!(%route, %page, "set_keypad_page");
+        Ok(KeypadPageState {
+            page,
+            pages: current.pages,
+        })
     }
 }
 

@@ -143,6 +143,22 @@ reconnects, and is gone after `clear-image` or an agent restart. Nothing is
 saved to `config.toml`. Setting a new image on the same key replaces the old
 one, and setting the same image again changes nothing.
 
+### Keypad page
+
+`openlogi keypad page` prints the binding page the keypad shows now, as
+`page N of M`; `--set N` turns it there, as its own page keys would: the keys
+show and run that page's bindings until the page is turned again. Scripts use
+it to bring a page forward, for example when something needs attention.
+
+```sh
+openlogi keypad page
+openlogi keypad page --set 2
+```
+
+The current page is the agent's runtime state: it starts at page 1 when the
+agent starts and is not saved. A page past the keypad's `keypad_pages` is
+refused.
+
 ## Key modules
 
 A key module is a separate program that draws keypad LCD keys and handles
