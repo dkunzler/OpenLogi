@@ -46,7 +46,7 @@ use accum::CaptureAccum;
 pub(crate) use arm::enumerate_controls;
 use arm::{ArmedControls, ArmedThumb, ArmedThumbwheel, arm_controls};
 pub use main_wheel::MainWheelDivert;
-pub(crate) use spy::SpyRestore;
+pub(crate) use spy::HostRestore;
 use spy::{ArmedOnboard, SpyEdges};
 pub use spy::{HostMode, OnboardTarget, SlotRoute};
 
@@ -205,6 +205,11 @@ pub struct CaptureSpec {
     pub divert_main_wheel: Option<MainWheelDivert>,
     /// G-series host mode or onboard profile.
     pub onboard: Option<OnboardTarget>,
+    /// Hand every other divertable `0x1b04` control back to the firmware while
+    /// arming, to clear what a process that never tore down left diverted. Only
+    /// for a device whose controls no other session diverts: this one cannot
+    /// tell another session's diversion from a leak.
+    pub release_leaks: bool,
 }
 
 /// Capture the controls selected by `spec` on `route` until `host.shutdown`
@@ -239,11 +244,7 @@ pub async fn run_capture_session(
     for button in armed.diverted_buttons() {
         let _ = host.sink.send(CapturedInput::ButtonDiverted(button));
     }
-    if armed
-        .onboard
-        .as_ref()
-        .is_some_and(|onboard| onboard.spy().is_some())
-    {
+    if armed.onboard.as_ref().is_some_and(ArmedOnboard::is_host) {
         let _ = host.sink.send(CapturedInput::HostModeEntered);
     }
     Ok(run_capture(shared, GestureCapture::new(armed), host).await)

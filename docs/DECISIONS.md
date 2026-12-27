@@ -4,6 +4,185 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-11: Every deliberate exit of the agent quits the GUI
+
+The agent is OpenLogi's lifetime: it is the always-on process, the GUI is
+on-demand, and the menu-bar item can be hidden by preference. So a quit
+addressed to the agent — the menu's Quit, an Apple-Event `quit` from
+`osascript`, Activity Monitor, or a cask `uninstall`, and the binary
+watcher's "the app was removed" — is the user quitting OpenLogi, and a GUI
+left behind is not a harmless leftover: its unreachable→spawn reflex answers
+the lost socket by kickstarting the agent again, undoing the quit — or, after
+an uninstall, retrying a service whose binary is gone every 30 s. Until now
+only the menu's Quit took the GUI along; `terminate:` and the uninstall exit
+left it behind.
+
+- **One call, three exits.** `tray::quit_gui` (macOS) and
+  `tray_windows::quit_gui` (Windows) run before the agent requests its own
+  graceful exit: from the menu's Quit, from `applicationShouldTerminate:`, and
+  from the binary watcher's uninstall tick. Signals (`SIGTERM` from launchd,
+  logout, or the stale-agent takeover) and the self-restart on update do not
+  cascade: those have their own owner, and the GUI must survive a replacement.
+- **A quit Apple Event to the running process, not a deep link.** macOS asks
+  each running GUI (release and dev bundle id) through
+  `NSRunningApplication::terminate`, as `osascript`'s `quit app` would. It
+  addresses running instances only, so nothing is cold-launched just to be
+  quit; it does not consult LaunchServices, so it reaches a GUI whose bundle
+  is already in the Trash — which the `open openlogi://quit` dispatch the menu
+  used could not promise; and `NSRunningApplication` is `Send + Sync`, so the
+  binary watcher's thread can call it. Windows keeps its by-PID kill.
+- **The `openlogi://quit` command and the GUI's `SUITE_QUITTING` flag are
+  gone.** The flag was added (2026-08-26) after the reflex resurrected a quit
+  agent mid-teardown; the loss grace `SPAWN_AFTER_LOSS` that landed the next
+  day is the structural guard — the reflex waits 2 s after a lost connection —
+  and the agent quits the GUI before it drops the socket, so the GUI is gone
+  before the reflex may fire. Linux has no GUI quit: it has no tray, and the
+  GUI's spawn of a removed binary fails harmlessly.
+
+## 2026-11: `0x1b04` reporting is released at arm, not remembered across runs
+
+The temporary diversion bits a capture session writes (`divert`, `rawXY`,
+`forceRawXY`) live in device RAM, survive any process that dies without
+restoring them, and cross hosts with a Bluetooth or Bolt device. A leaked
+raw-XY diversion is what #917 and #1281 report: a button — or, with raw-XY on
+a gesture source, the pointer — dead until the device power-cycles, on any
+machine it is paired with. Until now only a session's in-memory
+`ArmedReporting` knew what it had written, so every exit that skipped
+restore (crash, `kill -9`, an Apple-Event quit the agent never handled,
+shutdown while device I/O was suspended) leaked for good: the next session
+only ever wrote the controls its own spec listed, so a leak on any other
+control — a button the user had since unbound, a control a different
+OpenLogi version or another client diverted — was never touched again, and
+the host-switch session replayed the leaked bits as the key's "original".
+
+The fix reads the device and asserts the wanted state; it persists nothing:
+
+- **Arming releases the rest of the table, then writes the spec's controls.**
+  Every control the spec wants is diverted with a write whatever reporting
+  was found — a found diversion is recorded as the pre-arm state and logged,
+  never trusted as "already armed". Every other divertable control the device
+  lists is read and, if diverted, written to native (`release_change`),
+  including controls OpenLogi never models: another client's leftovers, the
+  virtual gesture control `0x00d7`. Spec writes stay fatal to arming (rollback
+  follows); release writes are best effort — a control the session does not
+  capture must not cost it the ones it does. An already-native table costs one
+  read per control and no write. The first request the device leaves
+  unanswered ends the pass; the next arm tries again.
+- **Nothing is diverted until every `0x1b04` read is done.** A session has no
+  listener for diverted input and hears no stop until it is armed, so a press
+  between a divert and the end of arming is lost, and a quit there leaks. The
+  spec's controls are therefore read first, the rest of the table is released
+  next, and the diverts follow back to back.
+- **What another owner diverts is left alone, by identity.** The release skips
+  the host-switch session's keys (`host_channel`) and a diversion the host
+  kernel made on that route (`kernel_diverts`). There is no ownership table
+  beyond these two checks: everything else divertable on a mouse is capture's
+  to release. The kernel check sits inside `release_change`, so the CLI's
+  reset keeps that diversion too; raw XY left on top of it is still cleared.
+- **Keyboards are not swept.** A keyboard has a second `0x1b04` session, which
+  diverts and hands back keys in place as apps change. A list of its keys in
+  the gesture session's spec went stale while that session armed, so a newly
+  bound key could be cleared as a leak, and it restarted the gesture session on
+  every app change that altered the list. The agent therefore sets
+  `CaptureSpec::release_leaks` only for devices outside the keyboard family. A
+  leak on a key the keyboard session does not bind waits for `--reset`; #917
+  is about mice. Healing keyboards at arm would need one live owner of each
+  control across the sessions.
+- **A release never writes the remap.** It sends `remap: None`, which the
+  device reads as "keep the current remap". The remap read beforehand may be
+  older than another client's change, most of all in `--reset`, which reads the
+  whole table before its first write.
+- **Restore lands on native, never on "original".** The pre-arm snapshot is
+  still recorded (a transport failure cannot prove the write was rejected),
+  but the restore write clears `divert` and `rawXY` in every session including
+  host switch; only the kernel's own diversion is handed back as found.
+- **No on-disk record of what was written.** A persisted ledger would be one
+  more owner that can go stale (other host, other client, older version); the
+  device is the single source of truth, and reading it works for a device that
+  arrives already broken.
+- **The same write is the recovery tool.** `openlogi diag controls` reads
+  every control's reporting back so a leak is seen, not inferred from a dead
+  pointer, and `--reset` drives `release_change` over the whole table for a
+  device no agent will arm again (uninstalled, other machine). It holds the
+  agent's instance lock (`agent::exclude`), because a live session would divert
+  its controls again behind the reset. It does not use
+  `0x1b04` v6 `resetAllCidReportSettings`: that also drops persistent remaps
+  the user set, and only some firmware has it.
+
+`forceRawXY` is cleared wherever it is found set and the control advertises
+the capability — in a spec control's divert write as much as in a release;
+nothing in OpenLogi ever sets it, so a set bit is always someone else's leak.
+Where the control lacks the capability the valid bit is never sent.
+Coexisting with Options+ on the same device is not a supported configuration —
+capture would release its diversions at arm.
+
+## 2026-11: The virtual HID keyboard reports Apple's vendor ID
+
+The virtual keyboard first set no vendor or product ID, so both read as 0.
+Built-in keyboards on the FIFO transport report the same: on a `Mac17,9`
+running macOS 27, `Apple Internal Keyboard / Trackpad` has `VendorID` 0 and
+`ProductID` 0. Karabiner-Elements identifies a device by these IDs. It gave
+both keyboards the identifiers `{"is_keyboard": true}`, listed them as one
+device, grabbed both, and applied the built-in keyboard's simple
+modifications to OpenLogi's keys. Its re-posted keys also come from
+Karabiner's own virtual keyboard, so the hook's product-name check no longer
+recognises them as OpenLogi's output. Older built-in keyboards on the SPI
+transport report Apple's vendor ID and a product ID, which is why the clash
+appears only on some Macs.
+
+- **Vendor ID `0x05AC`, product ID `0x4F4C`.** OpenLogi owns no USB vendor
+  ID. Karabiner-Elements' virtual keyboard reports Apple's (`0x05AC`, product
+  591), and OpenLogi follows that convention. Logitech's ID would make
+  `openlogi-hid` open the device as a HID++ candidate.
+- **A product ID no Apple keyboard driver claims.** `AppleHIDKeyboard.kext`
+  binds its keyboard drivers to specific Apple product IDs, 591 among them,
+  which is why Karabiner chose it. `0x4F4C` ("OL" in ASCII) is in neither the
+  USB ID database's Apple list nor any macOS 27 driver personality, so the
+  device keeps the generic HID event driver it had without IDs. A unit test
+  rejects zero IDs, Logitech's vendor ID and the product IDs those
+  personalities list.
+- **Apple may ship a product with this ID.** That risk comes with borrowing
+  Apple's vendor ID. If it happens, pick another unused ID.
+- **With distinct IDs, Karabiner-Elements users can ignore the device.** It
+  appears as its own keyboard (`vendor_id` 1452, `product_id` 20300).
+
+## 2026-11: Only Logitech nodes raise hotplug events
+
+The native backend's `watch` used to report every HID node the host added or
+removed. Every consumer answers an event by rescanning, and a rescan sends HID++
+requests to every Logitech device, so AirPods connecting (about forty Apple
+vendor nodes in four seconds) sent requests to an MX Master 3 and an MX
+Mechanical over BLE while the radio was busy with that connection. On macOS
+26.6 both requests timed out in the kernel within a second of each other, and
+from then on `BTLEServer` delivered neither HID++ replies nor input for either
+device. Turning Bluetooth off and on did not release it; killing `BTLEServer`
+did. The wedge is Apple's, but nothing is gained by touching Logitech devices
+because another vendor's device appeared.
+
+- **Filtered at the native backend.** It is the only layer that can still ask
+  what an arriving node is (`async_hid::HidBackend::query_devices`). Every
+  device OpenLogi drives carries Logitech's vendor id, so the vendor id alone
+  decides.
+  The trait only allows this (a backend may leave out another vendor's nodes),
+  so the scripted and replay backends are unaffected.
+- **Removals use the Logitech nodes not yet seen leaving.** A removed node can
+  no longer be queried, so the backend keeps the Logitech node ids its
+  enumerations and arrivals reported, and drops one only when the hotplug
+  stream reads its removal. Not the handle cache: an enumeration replaces
+  that, and an inventory pass enumerates more than once, so a removal still
+  queued behind a later enumeration would be dropped and the device would stay
+  listed until the recovery scan. An id whose removal never comes (an
+  enumeration that started before it and finished after) stays in the set; it
+  can cost at most one extra rescan, and only on a platform that reuses node
+  ids.
+- **A failed query still raises an arrival.** Hiding a Logitech arrival would
+  leave a device missing until the next recovery scan; one extra rescan for an
+  unknown node costs less.
+- **Rescans are not narrowed.** A hotplug pass still refreshes every known
+  device, so a Logitech node arriving still sends requests to the others.
+  Scoping a hotplug pass to the nodes that changed would cover that case too,
+  but it reaches into the reconcile core and is left for its own change.
+
 ## 2026-11: The agent saves a paired Flow computer in `config.toml`
 
 Until now the agent only read `config.toml`; the GUI and `openlogi api` wrote
@@ -288,9 +467,10 @@ creates one at arming and sends shortcut keys through it.
 - **A boot keyboard without outputs.** The descriptor has the modifier bitmap,
   a reserved byte and six key slots: an eight-byte input report without a
   report ID. It declares no LED report, because a device without a dispatch
-  queue receives no output reports. The properties set only the descriptor
-  and `Product`. Without a vendor ID, `openlogi-hid`'s Logitech filter never
-  opens the device.
+  queue receives no output reports. The properties set the descriptor,
+  `Product`, and since 2026-11 a vendor and product ID (see "The virtual HID
+  keyboard reports Apple's vendor ID"). The vendor ID is not Logitech's, so
+  `openlogi-hid`'s Logitech filter never opens the device.
 - **A key is released on the path that pressed it.** A key without a HID usage,
   a press beyond six keys, and an up edge whose down edge the device did not
   carry all go out as `CGEvent`s. A tap reports its release before it returns,
@@ -377,10 +557,24 @@ window that heard the pointer drew a ring of its own.
   When the windows are stacked on one display, the last to hear the pointer
   is the one on top, the only one a click can reach. A window that loses the
   ring also drops its hovered slot.
+- **GNOME needs the companion extension for ring shortcuts.** On GNOME the
+  fallback ring is an ordinary window, so Mutter gives it keyboard focus when
+  it maps ([#1826](https://github.com/AprilNEA/OpenLogi/issues/1826)). The
+  ring itself needs only the pointer, but a slot shortcut (Copy, Paste, Back,
+  ...) goes to the focused window. Without help those shortcuts reach the ring
+  instead of the application. The
+  [`openlogi-frontmost@openlogi.dev`](../../crates/openlogi-hook/gnome-shell-extension/README.md)
+  extension hands keyboard focus back to the window that was focused before
+  the ring. `MetaWindow.focus()` does not raise, so the ring stays on top and
+  keeps pointer input. The same extension publishes focused-window WM_CLASS for
+  per-app profiles and skips GNOME's opening animation for ring windows
+  ([#1210](https://github.com/AprilNEA/OpenLogi/issues/1210)). Install it from
+  the extension README; with the extension disabled, GNOME ring shortcuts and
+  per-app switching on native Wayland apps do not work.
 
 Verified with unit tests and a GPUI test that opens two ring windows for one
-ring. Nobody has run the Wayland paths on screen yet. CI builds and tests
-them on Linux.
+ring. Node.js regression tests cover the extension's focus hand-back. Nobody
+has run the Wayland paths on screen yet. CI builds and tests them on Linux.
 
 ## 2026-10: The lock-key indicator follows Logi Options+ 2.8, without Fn Lock
 
@@ -919,10 +1113,6 @@ mature crates (`tempfile`, `which`, `plist`, `walkdir`, `xshell`, `sysinfo`,
   backends (for example abstract Unix sockets on Linux) and does not preserve
   OpenLogi's data-dir lock-file path, per-role names, and error classification
   closely enough to be a safe deletion.
-- Agent tray Quit's `openlogi://quit` dispatch keeps
-  `std::process::Command::output()` intentionally: it blocks until
-  LaunchServices accepts the Apple Event, while generic opener crates only
-  guarantee process spawn.
 - GUI helper launch keeps `/usr/bin/open -g -n` intentionally: it needs
   LaunchServices-specific flags to start the packaged agent under its own TCC
   identity, which generic opener crates do not expose. (Since 2026-08 it is
