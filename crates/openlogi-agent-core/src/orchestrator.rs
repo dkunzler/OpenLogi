@@ -898,6 +898,10 @@ impl Orchestrator {
     /// for replay and alternate backends; every backend-dependent shared handle
     /// is derived from `hardware`.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "field-by-field construction of every owned handle"
+    )]
     pub fn with_hardware(
         config: Config,
         observable: Arc<ObservableState>,
