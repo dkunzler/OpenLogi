@@ -2115,9 +2115,9 @@ impl RenderOnce for KeyboardPane {
                     .w(px(img_w))
                     .h(px(img_h))
                     .children(self.slots.into_iter().map(|slot| {
-                    let state = KeyState::of(slot.idx, selected, hovered);
-                    key_click_target(slot, state, (img_w, img_h), &view_clone)
-                })),
+                        let state = KeyState::of(slot.idx, selected, hovered);
+                        key_click_target(slot, state, (img_w, img_h), &view_clone)
+                    })),
             )
     }
 }
