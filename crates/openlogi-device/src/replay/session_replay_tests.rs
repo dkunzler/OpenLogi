@@ -271,9 +271,10 @@ async fn roller_restore_rejects_previous_mode_reply() {
             watch::channel(dial_wanted()).1,
             host,
         );
-        let (outcome, ()) = tokio::time::timeout(DIALPAD_DEADLINE, async {
-            tokio::join!(capture, replay.stop_after_arm(shutdown))
-        })
+        let (outcome, ()) = tokio::time::timeout(
+            DIALPAD_DEADLINE,
+            Box::pin(async { tokio::join!(capture, replay.stop_after_arm(shutdown)) }),
+        )
         .await
         .expect("the session completes its restore attempt");
 
